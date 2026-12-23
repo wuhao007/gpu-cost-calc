@@ -1,0 +1,70 @@
+name: Check GPU Pricing
+
+on:
+  pull_request:
+    paths:
+      - "data/pricing.json"
+      - "scripts/validate_pricing.py"
+      - ".github/workflows/check-pricing.yml"
+  schedule:
+    # Weekly on Monday at 14:00 UTC
+    - cron: "0 14 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  validate-schema:
+    name: Validate pricing schema & math
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run pricing validator
+        run: python3 scripts/validate_pricing.py
+
+  drift-check:
+    name: Weekly URL drift check
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check pricing pages for drift
+        id: check
+        continue-on-error: true
+        run: |
+          python3 scripts/validate_pricing.py --check-urls --write-report drift_report.md --fail-on-drift
+          echo "exit_code=$?" >> "$GITHUB_OUTPUT"
+
+      - name: Open GitHub Issue on drift or staleness
+        if: steps.check.outcome == 'failure'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const body = fs.existsSync('drift_report.md')
+              ? fs.readFileSync('drift_report.md', 'utf8')
+              : 'Pricing URL drift check failed. Please review workflow logs.';
+            const title = `Pricing drift check alert (${new Date().toISOString().slice(0, 10)})`;
+            await github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title,
+              body,
+              labels: ['pricing-drift']
+            });
