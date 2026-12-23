@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://wuhao007.github.io/gpu-cost-calc/sitemap.xml
