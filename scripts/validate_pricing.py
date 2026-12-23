@@ -14,13 +14,18 @@ from pathlib import Path
 from typing import Any
 
 REQUIRED_KEYS = {
+    "id",
     "provider",
     "gpu",
     "vram_gb",
+    "sku",
     "tier",
+    "billing_mode",
+    "scale_to_zero",
     "price_per_sec_usd",
-    "price_per_hr_usd",
-    "billing_increment_sec",
+    "price_per_hour_usd",
+    "billing_increment_s",
+    "cpu_ram_included",
     "confidence",
     "source_url",
     "last_verified",
@@ -91,6 +96,7 @@ def validate_entries(entries: Any) -> tuple[list[str], list[str]]:
         return ["Root JSON value must be a non-empty list of pricing objects."], warnings
 
     today = dt.date.today()
+    seen_ids: set[str] = set()
     seen_pairs: set[tuple[str, str]] = set()
 
     for idx, entry in enumerate(entries):
@@ -104,9 +110,14 @@ def validate_entries(entries: Any) -> tuple[list[str], list[str]]:
             errors.append(f"{label}: missing required keys: {sorted(missing)}")
             continue
 
+        entry_id = entry["id"]
         provider = entry["provider"]
         gpu = entry["gpu"]
         label = f"{provider}/{gpu}"
+
+        if entry_id in seen_ids:
+            errors.append(f"{label}: duplicate id '{entry_id}'.")
+        seen_ids.add(entry_id)
 
         if (provider, gpu) in seen_pairs:
             errors.append(f"{label}: duplicate (provider, gpu) entry.")
@@ -120,13 +131,13 @@ def validate_entries(entries: Any) -> tuple[list[str], list[str]]:
         if not isinstance(entry["vram_gb"], (int, float)) or entry["vram_gb"] <= 0:
             errors.append(f"{label}: vram_gb must be a positive number.")
 
-        if not isinstance(entry["billing_increment_sec"], int) or entry["billing_increment_sec"] <= 0:
-            errors.append(f"{label}: billing_increment_sec must be a positive integer.")
+        if not isinstance(entry["billing_increment_s"], int) or entry["billing_increment_s"] <= 0:
+            errors.append(f"{label}: billing_increment_s must be a positive integer.")
 
         sec = entry["price_per_sec_usd"]
-        hr = entry["price_per_hr_usd"]
+        hr = entry["price_per_hour_usd"]
         if not isinstance(sec, (int, float)) or not isinstance(hr, (int, float)) or sec <= 0 or hr <= 0:
-            errors.append(f"{label}: price_per_sec_usd and price_per_hr_usd must be positive numbers.")
+            errors.append(f"{label}: price_per_sec_usd and price_per_hour_usd must be positive numbers.")
         else:
             expected_hr = sec * 3600.0
             rel_diff = abs(expected_hr - hr) / hr
@@ -169,6 +180,14 @@ def fetch_url_hash(url: str, timeout: int = 15) -> str:
     return hashlib.sha256(normalized).hexdigest()
 
 
+def hashes_match(old_hash: str, new_hash: str) -> bool:
+    if old_hash == new_hash:
+        return True
+    if 12 <= len(old_hash) < len(new_hash) and new_hash.startswith(old_hash):
+        return True
+    return False
+
+
 def run_url_checks(
     entries: list[dict[str, Any]], hashes_path: Path, update_hashes: bool
 ) -> tuple[list[str], list[str], dict[str, str]]:
@@ -189,7 +208,7 @@ def run_url_checks(
             new_hash = fetch_url_hash(url)
             old_hash = previous_hashes.get(url)
             current_hashes[url] = new_hash
-            if old_hash and old_hash != new_hash:
+            if old_hash and not hashes_match(old_hash, new_hash):
                 drifts.append(f"Drift detected at {url}: {old_hash[:12]} -> {new_hash[:12]}")
             elif not old_hash:
                 drifts.append(f"Baseline hash recorded for {url}: {new_hash[:12]}")
